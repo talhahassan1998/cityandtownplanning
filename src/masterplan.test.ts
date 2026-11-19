@@ -262,6 +262,14 @@ describe('sector planning', () => {
     expect(off.metrics.sectors).toBe(0)
   })
 
+  it('counts sector parks as green land, not housing', () => {
+    const off = generatePlan(site, { ...on, sectors: { ...on.sectors, on: false } }, VARIANTS[0])
+    const parks = kind(sp, 'park').filter((d) => /^Sector/.test(d.name ?? '')).reduce((a, d) => a + turf.area(d.geometry as Polygon), 0)
+    expect(parks).toBeGreaterThan(0)
+    expect(sp.metrics.landUse.green - off.metrics.landUse.green).toBeCloseTo(parks, -1)
+    expect(off.metrics.landUse.residential - sp.metrics.landUse.residential).toBeCloseTo(parks, -1)
+  })
+
   it('perSector 0 behaves as off', () => {
     expect(generatePlan(site, { ...on, sectors: { ...on.sectors, perSector: 0 } }, VARIANTS[0]).metrics.sectors).toBe(0)
   })

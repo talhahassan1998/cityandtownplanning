@@ -245,7 +245,7 @@ export function generatePlan(site: Polygon, b: Brief, v: Variant, ruleset: Rules
   let sectorCount = 0
   const missing: string[] = []
   if (b.sectors.on && b.sectors.perSector > 0) {
-    const sectors = planSectors(plots.filter((p) => !p.issue && p.zone === 'residential'), Math.ceil(b.targetPopulation / b.sectors.perSector), b.sectors)
+    const sectors = planSectors(plots.filter((p) => !p.issue && p.zone === 'residential'), Math.ceil(b.targetPopulation / b.sectors.perSector), b.sectors, (p) => `${(p as ZPlot & { band: number }).band}:${p.block}`)
     sectorCount = sectors.length
     for (const s of sectors) {
       for (const p of s.plots) sectorOf.set(p, s.index)
@@ -257,6 +257,9 @@ export function generatePlan(site: Polygon, b: Brief, v: Variant, ruleset: Rules
         drafts.push({ type: 'park', geometry: s.park.geometry, attrs: { ...tag, zoning: 'green', sector: s.index }, name: `Sector ${s.index} park` })
       } else if (b.sectors.park) missing.push(`S${s.index} park`)
     }
+    const parkArea = sectors.reduce((a, x) => a + (x.park ? turf.area(x.park.geometry) : 0), 0)
+    landUse.green = (landUse.green ?? 0) + parkArea
+    landUse.residential -= parkArea
   }
 
   // 3. facilities: one per N residents, on the largest valid institutional plots first, then spread through housing

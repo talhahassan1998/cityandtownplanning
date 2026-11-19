@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import * as turf from '@turf/turf'
 import { footprint, frame, type GeneratedPlot } from './geo'
 import { planSectors, type SectorOpts } from './sectors'
 
@@ -67,5 +68,23 @@ describe('planSectors', () => {
 
   it('returns nothing for no plots', () => {
     expect(planSectors([], 3, ALL)).toEqual([])
+  })
+
+  it('keeps a sector park to plots inside its park shape', () => {
+    // block B9 split in two far-apart halves: the park must not swallow the half it can't reach
+    const plots = grid(1, 1) // B1 = market core, so B9 must be the park
+    const far = grid(1, 1).map((p) => ({ ...p, block: 'B9', geometry: { ...p.geometry, coordinates: [p.geometry.coordinates[0].map(([x, y]) => [x + 0.003, y])] } }))
+    const near = grid(1, 1).map((p) => ({ ...p, block: 'B9', number: `n${p.number}`, geometry: { ...p.geometry, coordinates: [p.geometry.coordinates[0].map(([x, y]) => [x, y + 0.002])] } }))
+    for (const s of planSectors([...plots, ...far.slice(0, 4), ...near.slice(0, 4)], 1, ALL))
+      if (s.park) for (const p of s.park.plots) expect(turf.booleanPointInPolygon(turf.centroid(p.geometry), s.park.geometry)).toBe(true)
+  })
+
+  it('groups blocks by the key it is given (block ids repeat across bands)', () => {
+    const a = grid(2, 1), b = grid(2, 1).map((p) => ({ ...p, band: 2, geometry: { ...p.geometry, coordinates: [p.geometry.coordinates[0].map(([x, y]) => [x, y + 0.004])] } }))
+    const band = (p: GeneratedPlot) => (p as GeneratedPlot & { band?: number }).band ?? 1
+    for (const s of planSectors([...a, ...b], 1, ALL, (p) => `${band(p)}:${p.block}`)) {
+      expect(new Set([s.mosque!, ...s.market].map(band)).size).toBe(1)
+      expect(new Set(s.park!.plots.map(band)).size).toBe(1)
+    }
   })
 })

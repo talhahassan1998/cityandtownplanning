@@ -14,13 +14,14 @@ type P = [number, number]
 const d2 = (a: P, b: P) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2
 const mean = (ps: P[]): P => [ps.reduce((s, p) => s + p[0], 0) / ps.length, ps.reduce((s, p) => s + p[1], 0) / ps.length]
 
-export function planSectors(plots: GeneratedPlot[], count: number, opts: SectorOpts): Sector[] {
+/** `blockOf` = a block key unique across the site (masterplan.ts numbers blocks per band, so it adds the band). */
+export function planSectors(plots: GeneratedPlot[], count: number, opts: SectorOpts, blockOf: (p: GeneratedPlot) => string = (p) => p.block): Sector[] {
   if (!plots.length) return []
   const geo = plots.map((p) => turf.centroid(p.geometry).geometry.coordinates)
   const f = frame([geo.reduce((s, c) => s + c[0], 0) / geo.length, geo.reduce((s, c) => s + c[1], 0) / geo.length])
   const pts = geo.map((c) => f.toLocal(c) as P)
   // each sector needs a market/mosque block and a park block
-  const k = Math.max(1, Math.min(Math.ceil(count), Math.floor(new Set(plots.map((p) => p.block)).size / 2)))
+  const k = Math.max(1, Math.min(Math.ceil(count), Math.floor(new Set(plots.map(blockOf)).size / 2)))
 
   // k-means, deterministic farthest-point seeding
   const m = mean(pts)
@@ -38,17 +39,18 @@ export function planSectors(plots: GeneratedPlot[], count: number, opts: SectorO
     const c = mean(js.map((j) => pts[j]))
     const near = [...js].sort((a, b) => d2(pts[a], c) - d2(pts[b], c)) // nearest the sector centre first
     const mosque = opts.mosque ? plots[near[0]] : undefined
-    const coreBlock = plots[near[0]].block
+    const coreBlock = blockOf(plots[near[0]])
     // ponytail: the market is the core block, not chosen for the busiest street
-    const market = opts.market ? near.map((j) => plots[j]).filter((p) => p.block === coreBlock && p !== mosque) : []
+    const market = opts.market ? near.map((j) => plots[j]).filter((p) => blockOf(p) === coreBlock && p !== mosque) : []
     // ponytail: the park is one whole block, not sized per resident (m² / person)
-    const parkBlock = near.map((j) => plots[j].block).find((b) => b !== coreBlock)
+    const parkBlock = near.map((j) => blockOf(plots[j])).find((b) => b !== coreBlock)
     let park: Sector['park']
     if (opts.park && parkBlock) {
-      const pp = js.map((j) => plots[j]).filter((p) => p.block === parkBlock)
+      const pp = js.map((j) => plots[j]).filter((p) => blockOf(p) === parkBlock)
       const u = pp.length === 1 ? pp[0].geometry : turf.union(turf.featureCollection(pp.map((p) => turf.feature(p.geometry))))!.geometry
       const geometry: Polygon = u.type === 'Polygon' ? u : { type: 'Polygon', coordinates: u.coordinates.reduce((a, r) => (turf.area(turf.polygon(r)) > turf.area(turf.polygon(a)) ? r : a)) }
-      park = { geometry, plots: pp }
+      // a block split between sectors can union to separate pieces: only the plots in the kept piece become park
+      park = { geometry, plots: u.type === 'Polygon' ? pp : pp.filter((p) => turf.booleanPointInPolygon(turf.centroid(p.geometry), geometry)) }
     }
     return { index: n + 1, plots: js.map((j) => plots[j]), mosque, market, park }
   })
