@@ -226,3 +226,58 @@ describe('street network', () => {
     expect(p.drafts.filter((x) => x.type === 'plot' && x.attrs.issue === 'No street access').length).toBe(0)
   })
 })
+
+describe('sector planning', () => {
+  const on = { ...DEFAULT_BRIEF, targetPopulation: 15000, sectors: { ...DEFAULT_BRIEF.sectors, on: true } }
+  const sp = generatePlan(site, on, VARIANTS[0])
+  const n = (p: typeof sp): number => p.metrics.sectors ?? 0
+  const kind = (p: typeof sp, type: string) => p.drafts.filter((d) => d.type === type)
+
+  it('plans each sector with its own park, market and mosque', () => {
+    expect(n(sp)).toBeGreaterThanOrEqual(2)
+    expect(kind(sp, 'religious').length).toBeGreaterThanOrEqual(n(sp))
+    expect(kind(sp, 'park').filter((d) => /^Sector \d+ park$/.test(d.name ?? ''))).toHaveLength(n(sp))
+    const check = sp.checks.find((c) => c.label === 'Each sector has its park / market / mosque')
+    expect(check?.ok).toBe(true)
+    const res = kind(sp, 'plot').filter((d) => d.attrs.zoning === 'residential')
+    expect(res.length).toBeGreaterThan(0)
+    expect(res.every((d) => d.attrs.sector && /^Plot S\d+-R\d+-/.test(d.name ?? ''))).toBe(true)
+    expect(kind(sp, 'plot').some((d) => d.attrs.sector && d.attrs.zoning === 'commercial')).toBe(true)
+  })
+
+  it('keeps plot numbers unique with sectors on', () => {
+    const nos = kind(sp, 'plot').map((d) => d.attrs.plotNo)
+    expect(new Set(nos).size).toBe(nos.length)
+  })
+
+  it('does not add town-wide mosques beyond the sectors when the target is met', () => {
+    const p = generatePlan(site, { ...on, facilities: { ...on.facilities, religious: 50000 } }, VARIANTS[0])
+    expect(kind(p, 'religious')).toHaveLength(n(p))
+  })
+
+  it('leaves the plan unchanged with sectors off', () => {
+    const off = generatePlan(site, { ...DEFAULT_BRIEF, sectors: { ...DEFAULT_BRIEF.sectors, on: false, perSector: 1234 } }, VARIANTS[0])
+    expect(JSON.stringify(off.drafts)).toBe(JSON.stringify(plan.drafts))
+    expect(off.drafts.some((d) => d.attrs.sector)).toBe(false)
+    expect(off.metrics.sectors).toBe(0)
+  })
+
+  it('counts sector parks as green land, not housing', () => {
+    const off = generatePlan(site, { ...on, sectors: { ...on.sectors, on: false } }, VARIANTS[0])
+    const parks = kind(sp, 'park').filter((d) => /^Sector/.test(d.name ?? '')).reduce((a, d) => a + turf.area(d.geometry as Polygon), 0)
+    expect(parks).toBeGreaterThan(0)
+    expect(sp.metrics.landUse.green - off.metrics.landUse.green).toBeCloseTo(parks, -1)
+    expect(off.metrics.landUse.residential - sp.metrics.landUse.residential).toBeCloseTo(parks, -1)
+  })
+
+  it('gives every layout the same check rows, even with no housing to sector (wizard table crash)', () => {
+    const noHomes = { ...on, mix: { ...on.mix, residential: 0 } }
+    const labels = (p: typeof sp) => p.checks.map((c) => c.label).join('|')
+    expect(labels(generatePlan(site, noHomes, VARIANTS[0]))).toBe(labels(sp))
+    expect(sp.checks.length).toBe(generatePlan(site, { ...on, sectors: { ...on.sectors, on: false } }, VARIANTS[0]).checks.length + 1)
+  })
+
+  it('perSector 0 behaves as off', () => {
+    expect(generatePlan(site, { ...on, sectors: { ...on.sectors, perSector: 0 } }, VARIANTS[0]).metrics.sectors).toBe(0)
+  })
+})

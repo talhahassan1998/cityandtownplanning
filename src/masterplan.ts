@@ -3,6 +3,7 @@ import type { LineString, Polygon, Position } from 'geojson'
 import { clearRoads, clip, footprint, frame, orientedBox, plotIssue, rect, roadSurface, splitPolygonShares, subdivide, unitsOf, type GeneratedPlot } from './geo'
 import { connectEnds, measureFrontage } from './roads'
 import { fillPlot, housingType, plotSizeFor, residentialPlotSize } from './infill'
+import { planSectors } from './sectors'
 import { COMPONENTS, componentDef, FLOOR_HEIGHT, GENERIC_RULESET, ROAD_CLASSES, type Attrs, type PlanFeature, type PlanGeometry, type Ruleset } from './model'
 
 /**
@@ -30,6 +31,8 @@ export interface Brief {
   fillBuildings: boolean
   /** Lay a water main and a sewer under every street on accept (utilities.ts). */
   layPipes: boolean
+  /** DHA / Bahria style: housing grouped into sectors of `perSector` people, each with its own park, market and mosque (sectors.ts). */
+  sectors: { on: boolean; perSector: number; park: boolean; market: boolean; mosque: boolean }
 }
 
 export const DEFAULT_BRIEF: Brief = {
@@ -38,6 +41,7 @@ export const DEFAULT_BRIEF: Brief = {
   arterialWidth: 24, localStreetWidth: 12, plotsPerBlock: 8,
   facilities: { school: 5000, clinic: 10000, police: 25000, fire: 30000, community: 10000, religious: 5000 },
   budget: 0, roadCostPerM2: 45, buildingCostPerM2: 600, fillBuildings: true, layPipes: true,
+  sectors: { on: false, perSector: 1500, park: true, market: true, mosque: true },
 }
 
 export { plotSizeFor }
@@ -56,6 +60,7 @@ export interface Proposal {
     dwellings: number; population: number; facilities: Record<string, number>
     landUse: Record<string, number> // m² per zoning band
     roadCost: number; buildingCost: number
+    sectors?: number // generatePlan only (existingplan.ts has no sectors yet)
   }
   checks: { label: string; ok: boolean; detail: string }[]
   /** Indices into `Existing.roads` the new network joins (crossed by the spine or linked to it). */
@@ -218,29 +223,57 @@ export function generatePlan(site: Polygon, b: Brief, v: Variant, ruleset: Rules
     drafts.splice(0, drafts.length, ...roads)
   }
 
-  // 3. facilities: one per N residents, on the largest valid institutional plots first, then spread through housing
+  // facility building fitted to its plot (shared by sector mosques and step 3)
   const facilities: Record<string, number> = {}
-  const free = plots.filter((p) => !p.issue)
-  const civic = free.filter((p) => p.zone === 'institutional').sort((p, q) => q.area - p.area)
-  const homes = free.filter((p) => p.zone === 'residential')
   const used = new Set<GeneratedPlot>()
+  const placeFacility = (spot: GeneratedPlot & { zone: Zone }, type: string) => {
+    used.add(spot)
+    const def = COMPONENTS.find((x) => x.type === type)!
+    const pc = turf.centroid(spot.geometry).geometry.coordinates
+    const sb = 2 * (ruleset.rules.institutional?.setback ?? 3) // both sides
+    let bw = Math.max(8, Math.min(def.w ?? 20, spot.frontage - sb || def.w || 20)), bd = Math.max(8, Math.min(def.d ?? 20, spot.depth - sb))
+    // keep ground coverage ≤ 45% so the generic institutional controls (≤ 50%) are met
+    const cov = Math.min(1, Math.sqrt((0.45 * spot.area) / (bw * bd)))
+    bw = Math.round(bw * cov * 10) / 10; bd = Math.round(bd * cov * 10) / 10
+    drafts.push({ type: def.type, geometry: footprint(pc, bw, bd, axis), attrs: { ...tag, width: bw, depth: bd, rotation: axis, floors: def.floors ?? 1, height: +((def.floors ?? 1) * FLOOR_HEIGHT).toFixed(1), zoning: 'institutional' } })
+    spot.zone = 'institutional'
+  }
+
+  // 2b. sectors (optional): each gets a mosque, a market and a park near its centre; mosques count toward the religious target
+  type ZPlot = GeneratedPlot & { zone: Zone }
+  const sectorOf = new Map<GeneratedPlot, number>(), parked = new Set<GeneratedPlot>()
+  let sectorCount = 0
+  const missing: string[] = []
+  if (b.sectors.on && b.sectors.perSector > 0) {
+    const sectors = planSectors(plots.filter((p) => !p.issue && p.zone === 'residential'), Math.ceil(b.targetPopulation / b.sectors.perSector), b.sectors, (p) => `${(p as ZPlot & { band: number }).band}:${p.block}`)
+    sectorCount = sectors.length
+    for (const s of sectors) {
+      for (const p of s.plots) sectorOf.set(p, s.index)
+      if (s.mosque) { placeFacility(s.mosque as ZPlot, 'religious'); facilities.religious = (facilities.religious ?? 0) + 1 } else if (b.sectors.mosque) missing.push(`S${s.index} mosque`)
+      for (const p of s.market as ZPlot[]) p.zone = 'commercial'
+      if (b.sectors.market && !s.market.length) missing.push(`S${s.index} market`)
+      if (s.park) {
+        for (const p of s.park.plots) parked.add(p)
+        drafts.push({ type: 'park', geometry: s.park.geometry, attrs: { ...tag, zoning: 'green', sector: s.index }, name: `Sector ${s.index} park` })
+      } else if (b.sectors.park) missing.push(`S${s.index} park`)
+    }
+    const parkArea = sectors.reduce((a, x) => a + (x.park ? turf.area(x.park.geometry) : 0), 0)
+    landUse.green = (landUse.green ?? 0) + parkArea
+    landUse.residential -= parkArea
+  }
+
+  // 3. facilities: one per N residents, on the largest valid institutional plots first, then spread through housing
+  const free = plots.filter((p) => !p.issue && !parked.has(p))
+  const civic = free.filter((p) => p.zone === 'institutional' && !used.has(p)).sort((p, q) => q.area - p.area)
+  const homes = free.filter((p) => p.zone === 'residential')
   for (const [k, per] of Object.entries(b.facilities) as [keyof Brief['facilities'], number][]) {
     if (!per) continue
     const n = Math.max(1, Math.ceil(b.targetPopulation / per))
-    facilities[k] = 0
-    for (let i = 0; i < n; i++) {
+    facilities[k] ??= 0
+    for (let i = facilities[k]; i < n; i++) {
       const spot = civic.find((p) => !used.has(p)) ?? homes.filter((p) => !used.has(p))[Math.floor(((i + 0.5) / n) * Math.max(1, homes.length - used.size))]
       if (!spot) break
-      used.add(spot)
-      const def = COMPONENTS.find((x) => x.type === FACILITY_TYPE[k])!
-      const pc = turf.centroid(spot.geometry).geometry.coordinates
-      const sb = 2 * (ruleset.rules.institutional?.setback ?? 3) // both sides
-      let bw = Math.max(8, Math.min(def.w ?? 20, spot.frontage - sb || def.w || 20)), bd = Math.max(8, Math.min(def.d ?? 20, spot.depth - sb))
-      // keep ground coverage ≤ 45% so the generic institutional controls (≤ 50%) are met
-      const cov = Math.min(1, Math.sqrt((0.45 * spot.area) / (bw * bd)))
-      bw = Math.round(bw * cov * 10) / 10; bd = Math.round(bd * cov * 10) / 10
-      drafts.push({ type: def.type, geometry: footprint(pc, bw, bd, axis), attrs: { ...tag, width: bw, depth: bd, rotation: axis, floors: def.floors ?? 1, height: +((def.floors ?? 1) * FLOOR_HEIGHT).toFixed(1), zoning: 'institutional' } })
-      spot.zone = 'institutional' as Zone
+      placeFacility(spot, FACILITY_TYPE[k])
       facilities[k]++
     }
   }
@@ -254,8 +287,11 @@ export function generatePlan(site: Polygon, b: Brief, v: Variant, ruleset: Rules
       drafts.push(bld)
       units += unitsOf(bld.type, turf.area(bld.geometry as Polygon) * Number(bld.attrs.floors))
     }
-  for (const p of plots)
-    drafts.push({ type: 'plot', geometry: p.geometry, name: `Plot ${p.zone[0].toUpperCase()}${p.band}-${p.number}`, attrs: { ...tag, plotNo: `${p.zone[0].toUpperCase()}${p.band}-${p.number}`, block: p.block, frontage: p.frontage, depth: p.depth, angle: p.angle, face: p.face, zoning: p.zone, status: used.has(p) ? 'reserved' : 'planned', ...(p.issue && { issue: p.issue }) } })
+  for (const p of plots) {
+    if (parked.has(p)) continue
+    const n = sectorOf.get(p), no = `${n ? `S${n}-` : ''}${p.zone[0].toUpperCase()}${p.band}-${p.number}`
+    drafts.push({ type: 'plot', geometry: p.geometry, name: `Plot ${no}`, attrs: { ...tag, plotNo: no, ...(n && { sector: n }), block: p.block, frontage: p.frontage, depth: p.depth, angle: p.angle, face: p.face, zoning: p.zone, status: used.has(p) ? 'reserved' : 'planned', ...(p.issue && { issue: p.issue }) } })
+  }
 
   // 5. metrics and checks against the brief
   const roadDrafts = drafts.filter((d) => componentDef(d.type).layer === 'roads' && d.geometry.type === 'LineString')
@@ -270,15 +306,17 @@ export function generatePlan(site: Polygon, b: Brief, v: Variant, ruleset: Rules
   const checks: Proposal['checks'] = [
     { label: 'Population capacity', ok: population >= b.targetPopulation * 0.95, detail: `${population.toLocaleString()} of ${b.targetPopulation.toLocaleString()} target (${dwellings} dwellings)` },
     { label: 'Green space', ok: greenShare >= b.mix.green / total * 100 - 1, detail: `${greenShare.toFixed(1)}% of site (target ${(b.mix.green / total * 100).toFixed(0)}%)` },
-    { label: 'Facilities placed', ok: Object.entries(facilities).every(([k, n]) => n >= Math.ceil(b.targetPopulation / b.facilities[k as keyof Brief['facilities']])), detail: Object.entries(facilities).map(([k, n]) => `${n} ${k}`).join(', ') || 'none requested' },
+    { label: 'Facilities placed', ok: Object.entries(facilities).every(([k, n]) => !b.facilities[k as keyof Brief['facilities']] || n >= Math.ceil(b.targetPopulation / b.facilities[k as keyof Brief['facilities']])), detail: Object.entries(facilities).map(([k, n]) => `${n} ${k}`).join(', ') || 'none requested' },
     { label: 'Road share', ok: roadArea / siteArea <= 0.35, detail: `${(roadArea / siteArea * 100).toFixed(1)}% of site (guide ≤ 35%)` },
   ]
+  // always present when sectors are on: every layout must carry the same rows (the wizard table lines them up)
+  if (b.sectors.on && b.sectors.perSector > 0) checks.push({ label: 'Each sector has its park / market / mosque', ok: sectorCount > 0 && !missing.length, detail: sectorCount ? `${sectorCount} sector(s)${missing.length ? `; missing ${missing.join(', ')}` : ''}` : 'no sectors formed (too little housing)' })
   if (existing.water.length) checks.push({ label: 'Water left undeveloped', ok: !plots.some((p) => existing.water.some((w) => turf.booleanIntersects(p.geometry, w))), detail: `${bridges.length} bridge(s)${bridges.length ? `, ${Math.round(bridges.reduce((a, x) => a + x, 0))} m` : ''}` })
   if (existing.roads.length) checks.push({ label: 'Joins existing roads', ok: linkedTo.size > 0, detail: linkedTo.size ? `${linkedTo.size} existing road(s), ${links.length} new link(s)` : `none within ${LINK_REACH} m` })
   if (b.budget > 0) checks.push({ label: 'Budget (roads + buildings)', ok: roadCost + buildingCost <= b.budget, detail: `${Math.round(roadCost + buildingCost).toLocaleString()} of ${b.budget.toLocaleString()}` })
   return {
     label: `Layout ${v.order}${v.angleOffset ? ' (rotated 90°)' : ''}`, variant: v, drafts,
-    metrics: { siteArea, roadArea, plots: plots.length, residentialPlots, dwellings, population, facilities, landUse, roadCost, buildingCost },
+    metrics: { siteArea, roadArea, plots: plots.length, residentialPlots, dwellings, population, facilities, landUse, roadCost, buildingCost, sectors: sectorCount },
     checks, linkedTo: [...linkedTo],
   }
 }
