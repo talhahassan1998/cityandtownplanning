@@ -270,6 +270,13 @@ describe('sector planning', () => {
     expect(off.metrics.landUse.residential - sp.metrics.landUse.residential).toBeCloseTo(parks, -1)
   })
 
+  it('gives every layout the same check rows, even with no housing to sector (wizard table crash)', () => {
+    const noHomes = { ...on, mix: { ...on.mix, residential: 0 } }
+    const labels = (p: typeof sp) => p.checks.map((c) => c.label).join('|')
+    expect(labels(generatePlan(site, noHomes, VARIANTS[0]))).toBe(labels(sp))
+    expect(sp.checks.length).toBe(generatePlan(site, { ...on, sectors: { ...on.sectors, on: false } }, VARIANTS[0]).checks.length + 1)
+  })
+
   it('perSector 0 behaves as off', () => {
     expect(generatePlan(site, { ...on, sectors: { ...on.sectors, perSector: 0 } }, VARIANTS[0]).metrics.sectors).toBe(0)
   })

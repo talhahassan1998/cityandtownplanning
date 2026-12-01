@@ -221,6 +221,16 @@ export default function WizardDialog({ close, notify }: { close: () => void; not
             const rest = Object.entries(b.mix).filter(([k]) => k !== 'residential').reduce((a, [, v]) => a + v, 0) || 1
             set('mix', Object.fromEntries(Object.entries(b.mix).map(([k, v]) => [k, k === 'residential' ? res : Math.round(((100 - res) * v) / rest)])) as Brief['mix'])
           }}>Size residential land to the population target</button>
+          {mode !== 'roads' && <>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={b.sectors.on} onChange={(e) => set('sectors', { ...b.sectors, on: e.target.checked })} /> Plan in sectors</label>
+            {b.sectors.on && <>
+              {num('People per sector', b.sectors.perSector, (v) => set('sectors', { ...b.sectors, perSector: v }), 'people')}
+              <div className="flex gap-3">
+                {(['park', 'market', 'mosque'] as const).map((k) => <label key={k} className="flex items-center gap-1"><input type="checkbox" checked={b.sectors[k]} onChange={(e) => set('sectors', { ...b.sectors, [k]: e.target.checked })} /> {k[0].toUpperCase() + k.slice(1)}</label>)}
+              </div>
+              <p className="text-[11px] text-muted">Each sector gets its own amenities near its centre, like DHA / Bahria phases. ≈ {b.sectors.perSector > 0 ? Math.ceil(b.targetPopulation / b.sectors.perSector) : 0} sector(s), fewer on small sites.</p>
+            </>}
+          </>}
         </>}
 
         {step === 3 && <>
@@ -286,7 +296,10 @@ export default function WizardDialog({ close, notify }: { close: () => void; not
                   ))}
                   {proposals[0].checks.map((c, k) => (
                     <tr key={c.label} className="border-t border-line"><td className="py-0.5 text-muted">{c.label}</td>
-                      {proposals.map((p, i) => <td key={i} className={`px-1 ${p.checks[k].ok ? 'text-[#43a047]' : 'text-bad'}`} title={p.checks[k].detail}>{p.checks[k].ok ? '✓' : '✗'} <span className="text-muted">{p.checks[k].detail.split(' (')[0]}</span></td>)}
+                      {proposals.map((p, i) => {
+                        const x = p.checks[k]?.label === c.label ? p.checks[k] : p.checks.find((y) => y.label === c.label) // layouts may carry different rows
+                        return x ? <td key={i} className={`px-1 ${x.ok ? 'text-[#43a047]' : 'text-bad'}`} title={x.detail}>{x.ok ? '✓' : '✗'} <span className="text-muted">{x.detail.split(' (')[0]}</span></td> : <td key={i} className="px-1 text-muted">—</td>
+                      })}
                     </tr>
                   ))}
                   <tr className="border-t border-line"><td />{proposals.map((_, i) => (

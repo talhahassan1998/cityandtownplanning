@@ -97,7 +97,7 @@ export default function ProjectDialog({ close, notify }: { close: () => void; no
                 <label className="text-muted">Latitude<input className="input" type="number" step="any" value={lat} onChange={(e) => setLat(+e.target.value)} /></label>
                 <label className="text-muted">Longitude<input className="input" type="number" step="any" value={lng} onChange={(e) => setLng(+e.target.value)} /></label>
               </div>
-              <p className="text-[10px] text-muted">Defaults to the current map centre. Then use <b>Plan wizard…</b> to generate a layout. Place search © OpenStreetMap (Nominatim).</p>
+              <p className="text-[10px] text-muted">Defaults to the current map centre. Then use <b>Plan wizard…</b> to generate a layout. Place search © OpenStreetMap (Nominatim, Photon).</p>
               <button className="btn-primary" onClick={guard(create)}>Create project</button>
             </div>
             <div className="p-4">

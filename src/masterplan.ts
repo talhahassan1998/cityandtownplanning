@@ -41,7 +41,7 @@ export const DEFAULT_BRIEF: Brief = {
   arterialWidth: 24, localStreetWidth: 12, plotsPerBlock: 8,
   facilities: { school: 5000, clinic: 10000, police: 25000, fire: 30000, community: 10000, religious: 5000 },
   budget: 0, roadCostPerM2: 45, buildingCostPerM2: 600, fillBuildings: true, layPipes: true,
-  sectors: { on: false, perSector: 5000, park: true, market: true, mosque: true },
+  sectors: { on: false, perSector: 1500, park: true, market: true, mosque: true },
 }
 
 export { plotSizeFor }
@@ -309,7 +309,8 @@ export function generatePlan(site: Polygon, b: Brief, v: Variant, ruleset: Rules
     { label: 'Facilities placed', ok: Object.entries(facilities).every(([k, n]) => !b.facilities[k as keyof Brief['facilities']] || n >= Math.ceil(b.targetPopulation / b.facilities[k as keyof Brief['facilities']])), detail: Object.entries(facilities).map(([k, n]) => `${n} ${k}`).join(', ') || 'none requested' },
     { label: 'Road share', ok: roadArea / siteArea <= 0.35, detail: `${(roadArea / siteArea * 100).toFixed(1)}% of site (guide ≤ 35%)` },
   ]
-  if (sectorCount) checks.push({ label: 'Each sector has its park / market / mosque', ok: !missing.length, detail: `${sectorCount} sector(s)${missing.length ? `; missing ${missing.join(', ')}` : ''}` })
+  // always present when sectors are on: every layout must carry the same rows (the wizard table lines them up)
+  if (b.sectors.on && b.sectors.perSector > 0) checks.push({ label: 'Each sector has its park / market / mosque', ok: sectorCount > 0 && !missing.length, detail: sectorCount ? `${sectorCount} sector(s)${missing.length ? `; missing ${missing.join(', ')}` : ''}` : 'no sectors formed (too little housing)' })
   if (existing.water.length) checks.push({ label: 'Water left undeveloped', ok: !plots.some((p) => existing.water.some((w) => turf.booleanIntersects(p.geometry, w))), detail: `${bridges.length} bridge(s)${bridges.length ? `, ${Math.round(bridges.reduce((a, x) => a + x, 0))} m` : ''}` })
   if (existing.roads.length) checks.push({ label: 'Joins existing roads', ok: linkedTo.size > 0, detail: linkedTo.size ? `${linkedTo.size} existing road(s), ${links.length} new link(s)` : `none within ${LINK_REACH} m` })
   if (b.budget > 0) checks.push({ label: 'Budget (roads + buildings)', ok: roadCost + buildingCost <= b.budget, detail: `${Math.round(roadCost + buildingCost).toLocaleString()} of ${b.budget.toLocaleString()}` })
